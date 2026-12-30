@@ -2865,6 +2865,39 @@ class TestLuaParsing:
         assert "Animal.speak" in sources  # Animal:speak calls log:info
 
 
+    def test_finds_functions_assigned_to_table_fields(self, tmp_path):
+        """``M.add = function() end`` defines what ``function M.add()`` does."""
+        for suffix in ("lua", "luau"):
+            path = tmp_path / f"shapes.{suffix}"
+            path.write_text(
+                "local M = {}\n"
+                "M.add = function(a, b)\n"
+                "  return check(a)\n"
+                "end\n"
+                "setup = function() start() end\n"
+                "M.limit = 10\n"
+                "M.size = measure(M)\n"
+                "return M\n"
+            )
+            nodes, edges = self.parser.parse_file(path)
+            file = path.as_posix()
+
+            funcs = {
+                (n.parent_name, n.name, n.params, n.line_start, n.line_end)
+                for n in nodes if n.kind == "Function"
+            }
+            assert funcs == {("M", "add", "(a, b)", 2, 4), (None, "setup", "()", 5, 5)}
+            calls = {
+                (e.source.split("::")[-1], e.target) for e in edges if e.kind == "CALLS"
+            }
+            assert calls == {("M.add", "check"), ("setup", "start"), (file, "measure")}
+            contained = {
+                (e.source, e.target) for e in edges if e.kind == "CONTAINS"
+            }
+            assert (f"{file}::M", f"{file}::M.add") in contained
+            assert (file, f"{file}::setup") in contained
+
+
 class TestLuauParsing:
     def setup_method(self):
         self.parser = CodeParser()

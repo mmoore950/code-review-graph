@@ -15759,6 +15759,7 @@ class CodeParser:
         - variable_declaration with require() -> IMPORTS_FROM edge
         - variable_declaration with function_definition -> named Function node
         - function_declaration with dot/method name -> Function with table parent
+        - assignment of a function to a name or table field -> Function node
         - top-level require() call -> IMPORTS_FROM edge
         """
         # --- variable_declaration: require() or anonymous function ---
@@ -15775,6 +15776,13 @@ class CodeParser:
                 child, source, language, file_path, nodes, edges,
                 enclosing_class, enclosing_func,
                 import_map, defined_names, _depth,
+            )
+
+        # --- M.foo = function() ... end, foo = function() ... end ---
+        if node_type == "assignment_statement" and not enclosing_func:
+            return self._handle_lua_function_assignment(
+                child, source, language, file_path, nodes, edges,
+                enclosing_class, import_map, defined_names, _depth,
             )
 
         # --- Top-level require() not wrapped in variable_declaration ---
@@ -15975,6 +15983,82 @@ class CodeParser:
             child, source, language, file_path, nodes, edges,
             enclosing_class=table_name,
             enclosing_func=method_name,
+            import_map=import_map,
+            defined_names=defined_names,
+            _depth=_depth + 1,
+        )
+        return True
+
+    def _handle_lua_function_assignment(
+        self,
+        child,
+        source: bytes,
+        language: str,
+        file_path: str,
+        nodes: list[NodeInfo],
+        edges: list[EdgeInfo],
+        enclosing_class: Optional[str],
+        import_map: Optional[dict[str, str]],
+        defined_names: Optional[set[str]],
+        _depth: int,
+    ) -> bool:
+        """Handle a function assigned to a table field or a global name.
+
+        ``M.add = function(a) ... end`` -> Function "add", parent "M"
+        ``add = function(a) ... end``   -> Function "add"
+
+        Lua defines both as the same function that ``function M.add(a)`` and
+        ``function add(a)`` declare. Any other assignment returns False.
+        """
+        targets = [
+            c for sub in child.children if sub.type == "variable_list"
+            for c in sub.named_children
+        ]
+        values = [
+            c for sub in child.children if sub.type == "expression_list"
+            for c in sub.named_children
+        ]
+        if len(targets) != 1 or len(values) != 1:
+            return False
+        target, value = targets[0], values[0]
+        if value.type != "function_definition":
+            return False
+
+        parent = enclosing_class
+        if target.type == "dot_index_expression":
+            identifiers = [c for c in target.children if c.type == "identifier"]
+            if len(identifiers) != 2:
+                return False
+            parent = identifiers[0].text.decode("utf-8", errors="replace")
+            target = identifiers[1]
+        elif target.type != "identifier":
+            return False
+        name = target.text.decode("utf-8", errors="replace")
+
+        is_test = _is_test_function(name, file_path, repo_root=self._repo_root)
+        nodes.append(NodeInfo(
+            kind="Test" if is_test else "Function",
+            name=name,
+            file_path=file_path,
+            line_start=child.start_point[0] + 1,
+            line_end=child.end_point[0] + 1,
+            language=language,
+            parent_name=parent,
+            params=self._get_params(value, language, source),
+            is_test=is_test,
+        ))
+        edges.append(EdgeInfo(
+            kind="CONTAINS",
+            source=self._qualify(parent, file_path, None) if parent else file_path,
+            target=self._qualify(name, file_path, parent),
+            file_path=file_path,
+            line=child.start_point[0] + 1,
+        ))
+        # Recurse into the function body for calls
+        self._extract_from_tree(
+            value, source, language, file_path, nodes, edges,
+            enclosing_class=parent,
+            enclosing_func=name,
             import_map=import_map,
             defined_names=defined_names,
             _depth=_depth + 1,

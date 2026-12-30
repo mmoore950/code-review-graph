@@ -196,6 +196,9 @@
   longer links to an unrelated method declared earlier in the same file. It
   still finds a Java default method, a Swift protocol extension method and a
   method brought in by `import static` (#1376).
+- A Lua or Luau function assigned to a table field or a global,
+  `M.add = function(a) ... end`, is in the graph as `function M.add(a)` is. It
+  was left out, and the calls inside it were counted as calls by the file.
 - C# calls through `?.` and `///` summaries are in the graph again on a new
   install, which brings tree-sitter-c-sharp 0.25. It reads both in another
   shape, so they were left out. The next `update` reads every C# file again to
